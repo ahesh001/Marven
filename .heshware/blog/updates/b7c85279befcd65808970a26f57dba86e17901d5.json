@@ -1,0 +1,9 @@
+{
+  "repo": "ahesh001/Marven",
+  "id": "b7c85279befcd65808970a26f57dba86e17901d5",
+  "date": "2026-11-29",
+  "title": "Marven AI: fix: track generated public blog notes when runtime JSON is ignored",
+  "summary": "Marven AI: fix: track generated public blog notes when runtime JSON is ignored",
+  "source": "https://github.com/ahesh001/Marven/commit/b7c85279befcd65808970a26f57dba86e17901d5",
+  "body": "This project update summarizes public commits on the default branch.\n\n## Changes in this update\n\n- fix: track generated public blog notes when runtime JSON is ignored\n\nThese are repository changes, not a claim that the feature has been deployed or independently validated."
+}
