@@ -19,6 +19,7 @@ permissions:
   contents: write
   actions: read
   deployments: read
+  id-token: write
 
 concurrency:
   group: heshware-public-blog
@@ -43,4 +44,3 @@ jobs:
           script: |
             const publish = require('./.github/scripts/publish-heshware-release.cjs');
             await publish({ github, context, core });
-
