@@ -67,7 +67,7 @@ jobs:
             fs.writeFileSync(path, JSON.stringify(note, null, 2) + '\n');
             execFileSync('git', ['config', 'user.name', 'github-actions[bot]']);
             execFileSync('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
-            execFileSync('git', ['add', path]);
+            execFileSync('git', ['add', '-f', path]);
             execFileSync('git', ['commit', '-m', 'docs: record public project update [skip blog]']);
             // Only fast-forward: a concurrent human push should fail rather than overwrite it.
             execFileSync('git', ['push', 'origin', 'HEAD:refs/heads/' + updateBranch]);
