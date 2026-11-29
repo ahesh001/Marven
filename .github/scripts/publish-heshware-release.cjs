@@ -125,6 +125,7 @@ async function publish({ github, context, core }) {
   const { confirmed, evidence } = await confirmDeployedReleases(github, repo, releases, previous || {});
   const feed = buildFeed(repo.full_name, releases, confirmed);
   feed.deploymentEvidence = evidence;
+  await publishRealtimeFeed({ feed, core });
   if (JSON.stringify(previous) === JSON.stringify(feed)) { core.info('No live release changes'); return; }
   const { execFileSync } = require('node:child_process');
   const fs = require('node:fs');
@@ -141,5 +142,41 @@ async function publish({ github, context, core }) {
   core.info(`Published ${feed.posts.length} live releases`);
 }
 module.exports = publish;
-Object.assign(module.exports, { buildFeed, isLiveRelease, stableRelease, makePost, plainText, trustedProductionRun, trustedProductionDeployment, confirmDeployedReleases });
+Object.assign(module.exports, { buildFeed, isLiveRelease, stableRelease, makePost, plainText, trustedProductionRun, trustedProductionDeployment, confirmDeployedReleases, publishRealtimeFeed });
 
+async function publishRealtimeFeed({ feed, core, request = fetch }) {
+  if (!projects[feed.repo?.toLowerCase()]) throw new Error('Repository is not allowed');
+  const provider = 'projects/952640877648/locations/global/workloadIdentityPools/heshware-blog/providers/github';
+  const audience = `//iam.googleapis.com/${provider}`;
+  // Tokens stay in memory; no service account keys or cross-repository secrets.
+  const oidc = await core.getIDToken(audience);
+  const tokenResponse = await request('https://sts.googleapis.com/v1/token', {
+    method: 'POST', signal: AbortSignal.timeout(30000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audience, grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', subject_token: oidc,
+      scope: 'https://www.googleapis.com/auth/datastore',
+    }),
+  });
+  if (!tokenResponse.ok) throw new Error(`Release publisher identity exchange failed (${tokenResponse.status})`);
+  const { access_token: token } = await tokenResponse.json();
+  if (!token) throw new Error('Missing release publisher identity');
+  core.setSecret(token);
+  const url = `https://firestore.googleapis.com/v1/projects/heshware-4ae22/databases/(default)/documents/publicProjectReleaseFeeds/${feed.repo.split('/')[1].toLowerCase()}`;
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const text = JSON.stringify(feed);
+  if (Buffer.byteLength(text) > 900000) throw new Error('Release feed too large');
+  const previous = await request(url, { headers, signal: AbortSignal.timeout(30000) });
+  if (previous.ok && (await previous.json()).fields?.feedJson?.stringValue === text) {
+    core.info('Real-time release feed already current'); return;
+  }
+  if (!previous.ok && previous.status !== 404) throw new Error(`Reading real-time feed failed (${previous.status})`);
+  const response = await request(url, {
+    method: 'PATCH', headers, signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ fields: { feedJson: { stringValue: text }, publishedAt: { timestampValue: new Date().toISOString() } } }),
+  });
+  if (!response.ok) throw new Error(`Publishing real-time feed failed (${response.status})`);
+  core.info(`Published real-time release feed: ${feed.posts.length} verified releases`);
+}
