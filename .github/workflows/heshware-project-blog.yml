@@ -1,0 +1,65 @@
+name: Maintain Heshware public project updates
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - '.heshware/blog/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: heshware-public-blog
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.event.repository.private == false && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/github-script@v7
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process');
+            const fs = require('node:fs');
+            const { data: repo } = await github.rest.repos.get(context.repo);
+            if (repo.private || repo.visibility !== 'public') throw new Error('Public projects only');
+            const after = process.env.AFTER;
+            const before = process.env.BEFORE || '';
+            if (!/^[a-f0-9]{40}$/.test(after)) throw new Error('Invalid source commit');
+            const range = /^[a-f0-9]{40}$/.test(before) && !/^0+$/.test(before) ? before + '..' + after : after + '^!';
+            const raw = execFileSync('git', ['log', '--no-merges', '--format=%s', range], { encoding: 'utf8' });
+            const clean = value => value.replace(/[\x00-\x1f]/g, ' ').replace(/[<>`*_]/g, '').trim();
+            const subjects = [...new Set(raw.split('\n').map(clean).filter(Boolean))].slice(0, 12);
+            if (!subjects.length) subjects.push(clean(execFileSync('git', ['show', '-s', '--format=%s', after], { encoding: 'utf8' })));
+            const fullName = repo.full_name;
+            const project = fullName.toLowerCase() === 'ahesh001/labor' ? 'LaborTracker' : 'Marven AI';
+            const date = execFileSync('git', ['show', '-s', '--format=%cI', after], { encoding: 'utf8' }).trim().slice(0, 10);
+            const note = {
+              repo: fullName,
+              id: after,
+              date,
+              title: project + ': ' + subjects[0].slice(0, 140),
+              summary: (project + ': ' + subjects.slice(0, 3).join('; ')).slice(0, 380),
+              source: 'https://github.com/' + fullName + '/commit/' + after,
+              body: 'This project update summarizes public commits on the default branch.\n\n## Changes in this update\n\n' + subjects.map(subject => '- ' + subject.slice(0, 240)).join('\n') + '\n\nThese are repository changes, not a claim that the feature has been deployed or independently validated.'
+            };
+            const directory = '.heshware/blog/updates';
+            fs.mkdirSync(directory, { recursive: true });
+            const path = directory + '/' + after + '.json';
+            if (fs.existsSync(path)) { core.info('This source commit already has a public note'); return; }
+            fs.writeFileSync(path, JSON.stringify(note, null, 2) + '\n');
+            execFileSync('git', ['config', 'user.name', 'github-actions[bot]']);
+            execFileSync('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
+            execFileSync('git', ['add', path]);
+            execFileSync('git', ['commit', '-m', 'docs: record public project update [skip blog]']);
+            // Only fast-forward: a concurrent human push should fail rather than overwrite it.
+            execFileSync('git', ['push', 'origin', 'HEAD:' + repo.default_branch]);
