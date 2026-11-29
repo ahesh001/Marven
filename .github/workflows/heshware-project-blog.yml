@@ -52,6 +52,14 @@ jobs:
               source: 'https://github.com/' + fullName + '/commit/' + after,
               body: 'This project update summarizes public commits on the default branch.\n\n## Changes in this update\n\n' + subjects.map(subject => '- ' + subject.slice(0, 240)).join('\n') + '\n\nThese are repository changes, not a claim that the feature has been deployed or independently validated.'
             };
+            const updateBranch = 'codex/blog-updates';
+            const remote = execFileSync('git', ['ls-remote', '--heads', 'origin', updateBranch], { encoding: 'utf8' }).trim();
+            if (remote) {
+              execFileSync('git', ['fetch', 'origin', 'refs/heads/' + updateBranch]);
+              execFileSync('git', ['checkout', '-B', updateBranch, 'FETCH_HEAD']);
+            } else {
+              execFileSync('git', ['checkout', '-b', updateBranch]);
+            }
             const directory = '.heshware/blog/updates';
             fs.mkdirSync(directory, { recursive: true });
             const path = directory + '/' + after + '.json';
@@ -62,4 +70,4 @@ jobs:
             execFileSync('git', ['add', path]);
             execFileSync('git', ['commit', '-m', 'docs: record public project update [skip blog]']);
             // Only fast-forward: a concurrent human push should fail rather than overwrite it.
-            execFileSync('git', ['push', 'origin', 'HEAD:' + repo.default_branch]);
+            execFileSync('git', ['push', 'origin', 'HEAD:refs/heads/' + updateBranch]);
