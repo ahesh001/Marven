@@ -7,7 +7,7 @@ const marker = '<!-- heshware-live -->';
 function plainText(value) {
   return String(value || '').replaceAll(marker, '').replace(/```[\s\S]*?```/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]*>/g, '').replace(/^[\s#>*+-]+/gm, '').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
+    .replace(/[<>]/g, '').replace(/^[\s#>*+-]+/gm, '').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
 }
 function isLiveRelease(release, confirmed = []) {
   return release?.draft === false && release.prerelease === false && Number.isSafeInteger(release.id) && release.id > 0
