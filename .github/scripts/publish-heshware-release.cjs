@@ -1,7 +1,7 @@
 const { createHash } = require('node:crypto');
 const projects = {
-  'ahesh001/labor': { name: 'LaborTracker', liveReleaseIds: [454820358] },
-  'ahesh001/marven': { name: 'Marven AI', liveReleaseIds: [] },
+  'ahesh001/labor': { name: 'LaborTracker', liveReleaseIds: [454820358], productionWorkflows: ['.github/workflows/firebase-hosting-merge.yml'] },
+  'ahesh001/marven': { name: 'Marven AI', liveReleaseIds: [], productionWorkflows: [] },
 };
 const marker = '<!-- heshware-live -->';
 function plainText(value) {
@@ -9,11 +9,72 @@ function plainText(value) {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[<>]/g, '').replace(/^[\s#>*+-]+/gm, '').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
 }
-function isLiveRelease(release, confirmed = []) {
+function stableRelease(release) {
   return release?.draft === false && release.prerelease === false && Number.isSafeInteger(release.id) && release.id > 0
     && typeof release.tag_name === 'string' && !!release.tag_name.trim()
-    && typeof release.published_at === 'string' && Number.isFinite(Date.parse(release.published_at))
-    && (String(release.body || '').includes(marker) || confirmed.includes(release.id));
+    && typeof release.published_at === 'string' && Number.isFinite(Date.parse(release.published_at));
+}
+function isLiveRelease(release, confirmed = []) {
+  return stableRelease(release) && confirmed.includes(release.id);
+}
+function trustedProductionRun(run, repo) {
+  const allowed = projects[repo.full_name.toLowerCase()]?.productionWorkflows || [];
+  return run?.status === 'completed' && run.conclusion === 'success'
+    && ['push', 'workflow_dispatch'].includes(run.event) && run.head_branch === repo.default_branch
+    && run.head_repository?.full_name?.toLowerCase() === repo.full_name.toLowerCase()
+    && allowed.includes(run.path?.split('@')[0]) && /^[a-f0-9]{40}$/.test(run.head_sha || '');
+}
+function trustedProductionDeployment(deployment, status) {
+  return deployment?.environment?.toLowerCase() === 'production'
+    && deployment.task === 'deploy'
+    && deployment.production_environment === true && deployment.transient_environment === false
+    && status?.state === 'success' && /^[a-f0-9]{40}$/.test(deployment.sha || '');
+}
+async function deploymentProofs(github, repo) {
+  const scope = { owner: repo.owner.login, repo: repo.name };
+  const proofs = [];
+  const config = projects[repo.full_name.toLowerCase()];
+  for (const path of config.productionWorkflows) {
+    const { data } = await github.rest.actions.listWorkflowRuns({ ...scope, workflow_id: path.split('/').pop(), branch: repo.default_branch, status: 'success', per_page: 10 });
+    for (const run of data.workflow_runs.filter(run => trustedProductionRun(run, repo))) {
+      proofs.push({ kind: 'workflow_run', sha: run.head_sha, id: run.id, url: `https://github.com/${repo.full_name}/actions/runs/${run.id}` });
+    }
+  }
+  const { data: deployments } = await github.rest.repos.listDeployments({ ...scope, environment: 'production', per_page: 20 });
+  for (const deployment of deployments) {
+    if (deployment.environment?.toLowerCase() !== 'production' || !deployment.production_environment || deployment.transient_environment) continue;
+    const { data: statuses } = await github.rest.repos.listDeploymentStatuses({ ...scope, deployment_id: deployment.id, per_page: 1 });
+    if (trustedProductionDeployment(deployment, statuses[0])) proofs.push({ kind: 'deployment_status', sha: deployment.sha, id: deployment.id, url: `https://api.github.com/repos/${repo.full_name}/deployments/${deployment.id}` });
+  }
+  return proofs;
+}
+async function confirmDeployedReleases(github, repo, releases, previous = {}) {
+  const evidence = [...(previous.deploymentEvidence || [])];
+  const confirmed = [...(previous.confirmedLiveReleaseIds || [])];
+  const candidates = releases.filter(release => stableRelease(release) && !evidence.some(item => item.releaseId === release.id));
+  if (!candidates.length) return { confirmed, evidence };
+  const scope = { owner: repo.owner.login, repo: repo.name };
+  const proofs = await deploymentProofs(github, repo);
+  if (!proofs.length) return { confirmed, evidence };
+  for (const release of candidates) {
+    let commit;
+    try { ({ data: commit } = await github.rest.repos.getCommit({ ...scope, ref: `refs/tags/${release.tag_name}` })); }
+    catch (error) { if (error.status === 404) continue; throw error; }
+    if (!/^[a-f0-9]{40}$/.test(commit.sha || '')) throw new Error('Release tag did not resolve to a commit');
+    for (const proof of proofs) {
+      let included = commit.sha === proof.sha;
+      if (!included) {
+        try {
+          const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...scope, basehead: `${commit.sha}...${proof.sha}` });
+          included = ['ahead', 'identical'].includes(comparison.status);
+        } catch (error) { if (error.status !== 404) throw error; }
+      }
+      if (included) {
+        confirmed.push(release.id); evidence.push({ releaseId: release.id, releaseCommit: commit.sha, ...proof }); break;
+      }
+    }
+  }
+  return { confirmed, evidence };
 }
 function makePost(project, release) {
   const title = plainText(release.name || release.tag_name).slice(0, 160);
@@ -43,6 +104,15 @@ function buildFeed(repo, releases, confirmed = []) {
 async function publish({ github, context, core }) {
   const { data: repo } = await github.rest.repos.get(context.repo);
   if (repo.private || repo.visibility !== 'public' || !projects[repo.full_name.toLowerCase()]) throw new Error('Allowlisted public projects only');
+  if (context.eventName === 'workflow_run') {
+    const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.payload.workflow_run.id });
+    if (!trustedProductionRun(run, repo)) { core.info('Ignoring non-production or unsuccessful workflow'); return; }
+  }
+  if (context.eventName === 'deployment_status') {
+    const { data: deployment } = await github.rest.repos.getDeployment({ ...context.repo, deployment_id: context.payload.deployment.id });
+    const { data: statuses } = await github.rest.repos.listDeploymentStatuses({ ...context.repo, deployment_id: deployment.id, per_page: 1 });
+    if (!trustedProductionDeployment(deployment, statuses[0])) { core.info('Ignoring non-production or unsuccessful deployment'); return; }
+  }
   const branch = 'codex/blog-updates';
   const path = '.heshware/blog/release-feed.json';
   let previous = null;
@@ -51,15 +121,10 @@ async function publish({ github, context, core }) {
     if (data.encoding !== 'base64' || data.size > 900000) throw new Error('Invalid previous release feed');
     previous = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
   } catch (error) { if (error.status !== 404) throw error; }
-  const confirmed = [...(previous?.confirmedLiveReleaseIds || [])];
-  const tag = String(process.env.LIVE_RELEASE_TAG || '').trim();
-  if (tag) {
-    const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag });
-    if (!isLiveRelease(release, [release.id])) throw new Error('Confirm only an existing published stable release');
-    confirmed.push(release.id);
-  }
   const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
+  const { confirmed, evidence } = await confirmDeployedReleases(github, repo, releases, previous || {});
   const feed = buildFeed(repo.full_name, releases, confirmed);
+  feed.deploymentEvidence = evidence;
   if (JSON.stringify(previous) === JSON.stringify(feed)) { core.info('No live release changes'); return; }
   const { execFileSync } = require('node:child_process');
   const fs = require('node:fs');
@@ -76,5 +141,5 @@ async function publish({ github, context, core }) {
   core.info(`Published ${feed.posts.length} live releases`);
 }
 module.exports = publish;
-Object.assign(module.exports, { buildFeed, isLiveRelease, makePost, plainText });
+Object.assign(module.exports, { buildFeed, isLiveRelease, stableRelease, makePost, plainText, trustedProductionRun, trustedProductionDeployment, confirmDeployedReleases });
 
