@@ -3,20 +3,22 @@ name: Publish live releases to Heshware
 on:
   release:
     types: [published, edited, deleted, unpublished]
+  workflow_run:
+    workflows: [Deploy to Firebase Hosting on merge]
+    types: [completed]
+    branches: [master, main]
+  deployment_status:
   push:
     branches: [main, master]
     paths:
       - '.github/workflows/heshware-project-blog.yml'
       - '.github/scripts/publish-heshware-release.cjs'
   workflow_dispatch:
-    inputs:
-      live_release_tag:
-        description: 'Optional existing stable release tag you confirm is deployed live'
-        required: false
-        type: string
 
 permissions:
   contents: write
+  actions: read
+  deployments: read
 
 concurrency:
   group: heshware-public-blog
@@ -24,15 +26,19 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event.repository.private == false && (github.event_name == 'release' || github.ref_name == github.event.repository.default_branch)
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      (github.event_name != 'deployment_status' ||
+        (github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'production' &&
+         github.event.deployment.production_environment == true && github.event.deployment.transient_environment == false)) &&
+      (github.event_name == 'release' || github.event_name == 'deployment_status' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
       - uses: actions/github-script@v7
-        env:
-          LIVE_RELEASE_TAG: ${{ inputs.live_release_tag }}
         with:
           script: |
             const publish = require('./.github/scripts/publish-heshware-release.cjs');
